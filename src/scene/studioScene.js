@@ -70,6 +70,8 @@ export class StudioScene {
 
     this.spotlights = [];
     this.sparklePoints = null;
+    this.ledMeshes = [];
+    this.bonusCinematic = false;
     this.clock = new THREE.Clock();
 
     this.wheel = new Wheel3D(soundEngine, maxAniso);
@@ -193,12 +195,45 @@ export class StudioScene {
       this.scene.add(arch);
     }
 
+    // Curved show-set LED rails and a few colorful scenic panels.
+    const ledColors = [0xffdc73, 0xffd69a, 0xff77b7];
+    for (let rail = 0; rail < 3; rail++) {
+      const r = 7.1 + rail * 1.2;
+      for (let i = 0; i < 32; i++) {
+        const a = Math.PI * (0.08 + i / 31 * 0.84);
+        const bulb = new THREE.Mesh(
+          new THREE.SphereGeometry(0.055, 8, 8),
+          new THREE.MeshBasicMaterial({ color: ledColors[(rail + i) % ledColors.length] })
+        );
+        bulb.position.set(-0.2 + Math.cos(a) * r, -2.5 + Math.sin(a) * r, -3.2 - rail * 0.58);
+        bulb.userData.ledIndex = i + rail * 32;
+        this.ledMeshes.push(bulb);
+        this.scene.add(bulb);
+      }
+    }
+
+    const panelColors = [0x8b174d, 0x5420a6, 0x8f5c13, 0x0b6b68];
+    panelColors.forEach((color, i) => {
+      const panel = new THREE.Mesh(
+        new THREE.PlaneGeometry(3.8, 2.6),
+        new THREE.MeshStandardMaterial({
+          color,
+          emissive: color,
+          emissiveIntensity: 0.16,
+          roughness: 0.48,
+        })
+      );
+      panel.position.set(-10.2 + i * 6.8, 1.1, -5.7);
+      panel.rotation.y = (i - 1.5) * -0.08;
+      this.scene.add(panel);
+    });
+
     const floor = new THREE.Mesh(
       new THREE.CircleGeometry(15, 72),
       new THREE.MeshStandardMaterial({
         color: 0x160521,
         metalness: 0.8,
-        roughness: 0.18,
+        roughness: 0.16,
       })
     );
     floor.rotation.x = -Math.PI / 2;
@@ -218,6 +253,32 @@ export class StudioScene {
     floorRing.rotation.x = Math.PI / 2;
     floorRing.position.set(0, -3.53, 0);
     this.scene.add(floorRing);
+
+    for (let i = 0; i < 3; i++) {
+      const ring = new THREE.Mesh(
+        new THREE.TorusGeometry(3.2 + i * 2.15, 0.035, 8, 96),
+        new THREE.MeshStandardMaterial({
+          color: i === 1 ? 0x9f2dff : i === 2 ? 0x6f1328 : 0xffd24d,
+          emissive: i === 1 ? 0x4b087e : i === 2 ? 0x4d0714 : 0x8a5600,
+          emissiveIntensity: 0.38,
+          metalness: 0.8,
+          roughness: 0.22,
+        })
+      );
+      ring.rotation.x = Math.PI / 2;
+      ring.position.set(0, -3.505 + i * 0.002, 0);
+      this.scene.add(ring);
+    }
+
+    for (let i = 0; i < 12; i++) {
+      const spoke = new THREE.Mesh(
+        new THREE.BoxGeometry(0.025, 0.012, 12.5),
+        new THREE.MeshBasicMaterial({ color: i % 3 === 0 ? 0xffd24d : 0x70205f, transparent: true, opacity: 0.32 })
+      );
+      spoke.position.y = -3.49;
+      spoke.rotation.y = i * Math.PI / 6;
+      this.scene.add(spoke);
+    }
 
     const beamGeo = new THREE.ConeGeometry(2.0, 16, 20, 1, true);
     beamGeo.translate(0, -8, 0);
@@ -338,12 +399,96 @@ export class StudioScene {
     this._fitCameraForAspect();
   };
 
+  playBonusCinematic(bonusId) {
+    const destinations = {
+      CF: new THREE.Vector3(-6.2, -3.35, 4.8),
+      PA: new THREE.Vector3(-2.8, -3.35, 5.1),
+      CH: new THREE.Vector3(2.8, -3.35, 5.1),
+      CT: new THREE.Vector3(6.8, -3.35, 4.8),
+    };
+    const target = destinations[bonusId] || destinations.CF;
+    this.bonusCinematicId = bonusId;
+    this.host.triggerCelebrate();
+    this.bonusCinematic = true;
+    this._showBonusDoor(bonusId);
+
+    return new Promise((resolve) => {
+      setTimeout(() => {
+        this.host.startBonusWalk(target, 1.75);
+      }, 650);
+      setTimeout(() => {
+        this.bonusCinematic = false;
+        this.bonusCinematicId = null;
+        this._removeBonusDoor();
+        resolve();
+      }, 2700);
+    });
+  }
+
+  returnHostToStage() {
+    this.host.returnToWheel(new THREE.Vector3(4.35, -3.35, 0.45), 1.7);
+    return new Promise((resolve) => setTimeout(resolve, 1780));
+  }
+
+  _showBonusDoor(bonusId) {
+    if (!document.getElementById('bonus-door-cinematic-style')) {
+      const style = document.createElement('style');
+      style.id = 'bonus-door-cinematic-style';
+      style.textContent = `
+        .bonus-door-cinematic { position:absolute; inset:0; z-index:55; pointer-events:none; overflow:hidden; animation:bonusDoorScene 2.7s ease forwards; }
+        .bonus-door-cinematic .portal { position:absolute; bottom:12%; width:min(22vw,280px); height:min(58vh,520px); border:8px solid rgba(255,215,96,.88); border-radius:48% 48% 8% 8%; background:radial-gradient(circle at 50% 30%,rgba(255,255,230,.95),rgba(255,190,50,.72) 18%,rgba(174,35,190,.78) 58%,rgba(30,5,68,.96)); box-shadow:0 0 34px #ffcf55,0 0 90px rgba(255,73,168,.75); }
+        .bonus-door-cinematic .portal.normal-left { left:8%; }
+        .bonus-door-cinematic .portal.normal-mid { left:30%; }
+        .bonus-door-cinematic .portal.normal-right { right:30%; }
+        .bonus-door-cinematic .portal.door-right { right:7%; transform:scaleX(-1); }
+        .bonus-door-cinematic .portal.opening { animation:bonusDoorOpen 2.7s ease-in-out forwards; transform-origin:left center; }
+        .bonus-door-cinematic.door-mirror .portal.opening { transform-origin:right center; }
+        .bonus-door-cinematic.door-mirror .portal.opening { animation-name:bonusDoorOpenMirror; }
+        .bonus-door-cinematic .portal-glow { position:absolute; inset:8%; border-radius:45% 45% 5% 5%; background:rgba(255,247,210,.72); filter:blur(5px); }
+        .bonus-door-cinematic .dissolve { position:absolute; inset:0; background:#fff; opacity:0; animation:bonusDoorDissolve 2.7s ease forwards; }
+        @keyframes bonusDoorScene { 0%,68% { opacity:1 } 100% { opacity:0 } }
+        @keyframes bonusDoorOpen { 0%,35% { transform:perspective(700px) rotateY(0) } 62% { transform:perspective(700px) rotateY(72deg) } 78%,100% { transform:perspective(700px) rotateY(82deg) scaleX(.1); opacity:.15 } }
+        @keyframes bonusDoorOpenMirror { 0%,35% { transform:perspective(700px) scaleX(-1) rotateY(0) } 62% { transform:perspective(700px) scaleX(-1) rotateY(-72deg) } 78%,100% { transform:perspective(700px) scaleX(-.1) rotateY(-82deg); opacity:.15 } }
+        @keyframes bonusDoorDissolve { 0%,58% { opacity:0 } 76% { opacity:.72 } 100% { opacity:1 } }
+        @media (max-width:700px) { .bonus-door-cinematic .portal { width:34vw; height:48vh; } }
+      `;
+      document.head.appendChild(style);
+    }
+    const old = this.container.querySelector('.bonus-door-cinematic');
+    if (old) old.remove();
+    const portalClass = bonusId === 'CF'
+      ? 'normal-left'
+      : bonusId === 'PA'
+        ? 'normal-mid'
+        : bonusId === 'CH'
+          ? 'normal-right'
+          : 'door-right';
+    const layer = document.createElement('div');
+    layer.className = `bonus-door-cinematic ${bonusId === 'CT' ? 'door-mirror' : ''}`;
+    layer.innerHTML = `<div class="portal ${portalClass} opening"><div class="portal-glow"></div></div><div class="dissolve"></div>`;
+    this.container.appendChild(layer);
+  }
+
+  _removeBonusDoor() {
+    this.container.querySelector('.bonus-door-cinematic')?.remove();
+  }
+
   start() {
     const tick = () => {
       this._rafId = requestAnimationFrame(tick);
       const dt = Math.min(0.05, this.clock.getDelta());
       const elapsed = this.clock.elapsedTime;
 
+      if (this.bonusCinematic) {
+        const hp = this.host.group.position;
+        if (this.bonusCinematicId === 'CT') {
+          this.cameraTargetPos.set(hp.x - 6.2, 1.15, 10.8);
+          this.cameraTargetLookAt.set(hp.x * 0.72, hp.y + 3.7, hp.z - 1.0);
+        } else {
+          this.cameraTargetPos.set(hp.x + 6.2, 1.15, 10.8);
+          this.cameraTargetLookAt.set(hp.x * 0.72, hp.y + 3.7, hp.z - 1.0);
+        }
+      }
       this.camera.position.lerp(this.cameraTargetPos, Math.min(1, dt * 3.2));
       this.cameraLookAt.lerp(this.cameraTargetLookAt, Math.min(1, dt * 3.2));
       this.camera.lookAt(this.cameraLookAt);
@@ -351,6 +496,12 @@ export class StudioScene {
       for (const s of this.spotlights) {
         s.mesh.rotation.z = Math.sin(elapsed * 0.45 + s.basePhase) * 0.42;
       }
+
+      const chaseSpeed = this.wheel.isSpinning || this.bonusCinematic ? 13 : 2.2;
+      this.ledMeshes.forEach((bulb, i) => {
+        const pulse = (Math.sin(elapsed * chaseSpeed - i * 0.48) + 1) * 0.5;
+        bulb.material.color.setHSL((0.08 + i * 0.003) % 1, 0.72, 0.48 + pulse * 0.28);
+      });
 
       if (this.sparklePoints) {
         this.sparklePoints.rotation.y = elapsed * 0.025;

@@ -144,11 +144,10 @@ async function handleStartRound() {
       const spectator = stakeOnWinner <= 0;
       state.setPhase(GAME_STATES.BONUS_INTRO);
       studio.wheel.triggerBonusGlow();
-      studio.host.triggerCelebrate();
-      studio.setCameraMode('bonusZoom');
       sound.playBonusTrigger();
       fx.showBonusIntro(resultId, activeTopMult, spectator, 2000);
-      await wait(2000);
+      await studio.playBonusCinematic(resultId);
+      studio.setCameraMode('bonusZoom');
 
       // Launch dedicated interactive bonus window
       state.setPhase(GAME_STATES.BONUS_ACTIVE);
@@ -160,6 +159,7 @@ async function handleStartRound() {
       });
 
       // Return to studio camera
+      await studio.returnHostToStage();
       studio.setCameraMode('studio');
       state.setPhase(GAME_STATES.PAYOUT);
 
@@ -197,7 +197,8 @@ async function handleStartRound() {
         const totalWin = stakeOnWinner * (1 + netFactor);
         const isBig = totalRoundBet > 0 && totalWin >= totalRoundBet * 10;
         state.awardWin(totalWin);
-        studio.host.triggerCelebrate();
+        if (isBig) studio.host.triggerCelebrate();
+        else studio.host.triggerExcite();
         sound.playWinFanfare(isBig);
         const multNote = activeTopMult > 1 ? ` × Top Slot ${activeTopMult}x` : '';
         fx.showWin(

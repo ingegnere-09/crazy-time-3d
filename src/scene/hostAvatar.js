@@ -397,7 +397,9 @@ export class HostAvatar {
 
     this.rightWristPivot.add(micGroup);
 
-    this.group.rotation.y = -0.34;
+    // Il presentatore riposa leggermente ruotato verso il centro della ruota.
+    this.defaultRotationY = -Math.PI / 6;
+    this.group.rotation.y = this.defaultRotationY;
   }
 
   triggerSpinGesture() {
@@ -422,13 +424,39 @@ export class HostAvatar {
   }
 
   triggerCelebrate() {
+    if (this.animMode === 'walk') {
+      this.pendingPostWalkAnimation = 'celebrate';
+      this.pendingPostWalkTimer = 3.2;
+      return;
+    }
     this.animMode = 'celebrate';
     this.animTimer = 3.2;
   }
 
   triggerExcite() {
+    if (this.animMode === 'walk') {
+      this.pendingPostWalkAnimation = 'excite';
+      this.pendingPostWalkTimer = 1.9;
+      return;
+    }
     this.animMode = 'excite';
     this.animTimer = 1.9;
+  }
+
+  startBonusWalk(target, duration = 1.75) {
+    this.walkStart = this.group.position.clone();
+    this.walkTarget = target.clone();
+    const dx = target.x - this.group.position.x;
+    const dz = target.z - this.group.position.z;
+    this.group.rotation.y = Math.atan2(dx, dz);
+    this.walkElapsed = 0;
+    this.walkDuration = duration;
+    this.animMode = 'walk';
+    this.animTimer = 0;
+  }
+
+  returnToWheel(position, duration = 1.7) {
+    this.startBonusWalk(position, duration);
   }
 
   update(dt, elapsed) {
@@ -461,7 +489,32 @@ export class HostAvatar {
 
     let blendSpeed = 7.5;
 
-    if (this.animMode === 'spin') {
+    if (this.animMode === 'walk') {
+      blendSpeed = 11;
+      this.walkElapsed += dt;
+      const t = Math.min(1, this.walkElapsed / this.walkDuration);
+      const smooth = t * t * (3 - 2 * t);
+      this.group.position.lerpVectors(this.walkStart, this.walkTarget, smooth);
+      const stride = Math.sin(elapsed * 11);
+      targetHipY = 0.24 + 1.24 + Math.abs(stride) * 0.035;
+      targetSpineZ = stride * 0.025;
+      lShZ = -0.16 - stride * 0.38;
+      rShZ = 0.18 + stride * 0.38;
+      lElX = -0.35 - stride * 0.18;
+      rElX = -0.35 + stride * 0.18;
+      targetHeadY = -0.08;
+      if (t >= 1) {
+        this.group.rotation.y = this.defaultRotationY ?? -Math.PI / 6;
+        if (this.pendingPostWalkAnimation) {
+          this.animMode = this.pendingPostWalkAnimation;
+          this.animTimer = this.pendingPostWalkTimer || 0;
+          this.pendingPostWalkAnimation = null;
+          this.pendingPostWalkTimer = 0;
+        } else {
+          this.animMode = 'idle';
+        }
+      }
+    } else if (this.animMode === 'spin') {
       this.spinElapsed += dt;
       const p = Math.min(1, this.spinElapsed / 2.2);
       blendSpeed = 10.5;
@@ -583,8 +636,14 @@ export class HostAvatar {
     this.rightElbowPivot.rotation.z = damp(this.rightElbowPivot.rotation.z, rElZ, blendSpeed, dt);
     this.rightWristPivot.rotation.z = damp(this.rightWristPivot.rotation.z, rWrZ, blendSpeed, dt);
 
-    const legLift = this.animMode === 'celebrate' ? Math.max(0, Math.sin(elapsed * 8.2)) * 0.08 : 0;
-    this.leftLegPivot.rotation.x = damp(this.leftLegPivot.rotation.x, -legLift, 10, dt);
-    this.rightLegPivot.rotation.x = damp(this.rightLegPivot.rotation.x, -legLift * 0.7, 10, dt);
+    let legLift = this.animMode === 'celebrate' ? Math.max(0, Math.sin(elapsed * 8.2)) * 0.08 : 0;
+    if (this.animMode === 'walk') {
+      const stride = Math.sin(elapsed * 11);
+      this.leftLegPivot.rotation.x = damp(this.leftLegPivot.rotation.x, stride * 0.62, 12, dt);
+      this.rightLegPivot.rotation.x = damp(this.rightLegPivot.rotation.x, -stride * 0.62, 12, dt);
+    } else {
+      this.leftLegPivot.rotation.x = damp(this.leftLegPivot.rotation.x, -legLift, 10, dt);
+      this.rightLegPivot.rotation.x = damp(this.rightLegPivot.rotation.x, -legLift * 0.7, 10, dt);
+    }
   }
 }

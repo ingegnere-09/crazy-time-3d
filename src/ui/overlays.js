@@ -134,12 +134,24 @@ export class OverlayFX {
       `
         <div class="toast-win ${isBig ? 'big-win' : ''}">
           <div class="toast-kicker">${isBig ? '🎉 VINCITA SPETTACOLARE!' : 'HAI VINTO!'}</div>
-          <div class="toast-amount">+${formatEuro(winAmount)}</div>
+          <div class="toast-amount" data-count-target="${winAmount}">+0€</div>
           ${detailText ? `<div class="toast-detail">${detailText}</div>` : ''}
         </div>
       `,
       duration
     );
+    const amountEl = this.bannerEl.querySelector('.toast-amount');
+    if (amountEl) {
+      const started = performance.now();
+      const animate = (now) => {
+        const t = Math.min(1, (now - started) / 850);
+        const eased = 1 - Math.pow(1 - t, 3);
+        amountEl.textContent = '+' + formatEuro(Number(winAmount) * eased);
+        if (t < 1) requestAnimationFrame(animate);
+        else amountEl.textContent = '+' + formatEuro(winAmount);
+      };
+      requestAnimationFrame(animate);
+    }
   }
 
   showNeutral(title, subtitle = '', duration = 1800) {

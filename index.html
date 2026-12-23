@@ -1,0 +1,34 @@
+<!DOCTYPE html>
+<html lang="it">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no" />
+    <title>Crazy Time 3D — Live Game Show</title>
+    <link rel="preconnect" href="https://fonts.googleapis.com" />
+    <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+    <link href="https://fonts.googleapis.com/css2?family=Montserrat:wght@600;700;800;900&display=swap" rel="stylesheet" />
+  </head>
+  <body>
+    <div id="app">
+      <!-- 3D Three.js Studio Viewport -->
+      <div id="studio-viewport"></div>
+
+      <!-- Top HUD & History Strip -->
+      <div id="hud-root"></div>
+
+      <!-- Subtle floating status indicator during spin -->
+      <div id="round-toast" class="round-toast"></div>
+
+      <!-- Bottom Betting Dock -->
+      <div id="betting-root"></div>
+
+      <!-- Fullscreen Bonus Stage Overlay -->
+      <div id="bonus-overlay" class="bonus-overlay"></div>
+
+      <!-- Golden Confetti Particle Canvas -->
+      <canvas id="confetti-canvas"></canvas>
+    </div>
+
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>

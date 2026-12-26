@@ -36,38 +36,46 @@ export class SoundEngine {
     return Boolean(this.ctx && this.masterGain && !this.muted);
   }
 
-  /** Crisp flapper click against a metallic peg; pitch scales with speed */
+  /** Deep, dry flapper click against a peg; quieter at high speed, crisper as wheel slows */
   playPegTick(speedNorm = 0.5) {
     if (!this._ready()) return;
     const now = this.ctx.currentTime;
-    const freq = 520 + Math.min(1, Math.max(0, speedNorm)) * 580 + Math.random() * 60;
+    const s = Math.min(1, Math.max(0, speedNorm));
 
-    // Short wood/plastic snap
+    // Rate-limit overlapping ultra-fast ticks so high speed sounds like a soft flutter
+    if (this._lastTickTime && now - this._lastTickTime < 0.026) return;
+    this._lastTickTime = now;
+
+    // Quiet when fast (~0.08), pronounced and clear when slowing down (~0.36)
+    const vol = 0.08 + Math.pow(1 - s, 1.8) * 0.28;
+    const freq = 290 + s * 170 + Math.random() * 28;
+
+    // Deeper, drier woody/plastic "tock"
     const osc = this.ctx.createOscillator();
     const gain = this.ctx.createGain();
     osc.type = 'triangle';
     osc.frequency.setValueAtTime(freq, now);
-    osc.frequency.exponentialRampToValueAtTime(160, now + 0.032);
+    osc.frequency.exponentialRampToValueAtTime(95, now + 0.024);
 
-    gain.gain.setValueAtTime(0.32, now);
-    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.038);
+    gain.gain.setValueAtTime(vol, now);
+    gain.gain.exponentialRampToValueAtTime(0.001, now + 0.028);
 
     osc.connect(gain);
     gain.connect(this.masterGain);
     osc.start(now);
-    osc.stop(now + 0.042);
+    osc.stop(now + 0.032);
 
-    // Subtle high click transient
+    // Tight, dry muted snap transient
     const click = this.ctx.createOscillator();
     const clickGain = this.ctx.createGain();
     click.type = 'square';
-    click.frequency.setValueAtTime(1900 + speedNorm * 600, now);
-    clickGain.gain.setValueAtTime(0.06, now);
-    clickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.012);
+    click.frequency.setValueAtTime(1020 + s * 220, now);
+    clickGain.gain.setValueAtTime(0.022 + (1 - s) * 0.045, now);
+    clickGain.gain.exponentialRampToValueAtTime(0.001, now + 0.008);
     click.connect(clickGain);
     clickGain.connect(this.masterGain);
     click.start(now);
-    click.stop(now + 0.015);
+    click.stop(now + 0.01);
   }
 
   /** Casino chip placement clink */

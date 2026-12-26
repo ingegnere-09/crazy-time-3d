@@ -42,6 +42,9 @@ export class TopSlot3D {
     this.lastTickRight = 0;
     this.alignedGlow = false;
     this.glowTimer = 0;
+    this.baseScale = 0.84;
+    this.flashTimer = 0;
+    this.frameBars = [];
     this.result = null;
     this.onComplete = null;
 
@@ -88,6 +91,7 @@ export class TopSlot3D {
 
     const midBar = new THREE.Mesh(new THREE.BoxGeometry(0.1, 1.32, 0.6), goldMat);
     this.group.add(midBar);
+    this.goldMat = goldMat;
 
     // Reel screen planes
     const reelGeo = new THREE.PlaneGeometry(1.48, 1.12);
@@ -325,26 +329,50 @@ export class TopSlot3D {
     this.lastTickRight = Math.floor(this.rightPos);
   }
 
+  triggerMatchFlash() {
+    this.flashTimer = 0.9;
+    this.alignedGlow = true;
+  }
+
   update(dt, elapsed) {
     // Bulbs
-    const speed = this.alignedGlow ? 20 : this.isSpinning ? 12 : 4;
+    const speed = this.alignedGlow ? 22 : this.isSpinning ? 14 : 4;
     for (let i = 0; i < this.bulbs.length; i++) {
       const wave = Math.sin(elapsed * speed - i * 0.6);
       if (this.alignedGlow) {
         this.bulbs[i].material.emissive.setHex(i % 2 === 0 ? 0x00f5ff : 0xffd700);
-        this.bulbs[i].material.emissiveIntensity = wave > 0 ? 2.6 : 0.7;
+        this.bulbs[i].material.emissiveIntensity = wave > 0 ? 2.4 : 0.65;
       } else {
         this.bulbs[i].material.emissive.setHex(i % 2 === 0 ? 0xffd54f : 0xff3b7f);
-        this.bulbs[i].material.emissiveIntensity = wave > 0.2 ? 1.8 : 0.35;
+        this.bulbs[i].material.emissiveIntensity = wave > 0.2 ? 1.5 : 0.3;
+      }
+    }
+
+    // Scale pop + golden frame flash on alignment/match
+    if (this.flashTimer > 0) {
+      this.flashTimer = Math.max(0, this.flashTimer - dt);
+      const p = this.flashTimer / 0.9;
+      const pop = 1 + Math.sin(p * Math.PI) * 0.14;
+      this.group.scale.setScalar(this.baseScale * pop);
+      if (this.goldMat) {
+        this.goldMat.emissive.setHex(0xffc83d);
+        this.goldMat.emissiveIntensity = 0.25 + p * 1.45;
+      }
+    } else {
+      const cur = this.group.scale.x;
+      this.group.scale.setScalar(cur + (this.baseScale - cur) * Math.min(1, dt * 8));
+      if (this.goldMat) {
+        this.goldMat.emissive.setHex(0x3b2200);
+        this.goldMat.emissiveIntensity += (0.25 - this.goldMat.emissiveIntensity) * Math.min(1, dt * 8);
       }
     }
 
     // Center line pulse when aligned
     if (this.alignedGlow) {
       this.glowTimer += dt;
-      this.glowMesh.material.opacity = 0.35 + Math.sin(elapsed * 16) * 0.18;
+      this.glowMesh.material.opacity = 0.38 + Math.sin(elapsed * 18) * 0.2;
       this.glowMesh.material.color.setHex(0xffd700);
-      this.lineMesh.material.emissiveIntensity = 2.6 + Math.sin(elapsed * 20) * 0.8;
+      this.lineMesh.material.emissiveIntensity = 2.6 + Math.sin(elapsed * 22) * 0.9;
     } else {
       this.glowMesh.material.opacity = Math.max(0, this.glowMesh.material.opacity - dt * 2);
       this.lineMesh.material.emissiveIntensity = 1.0;
@@ -382,7 +410,7 @@ export class TopSlot3D {
       this._drawRightReel(this.rightPos);
 
       if (this.result && this.result.aligned) {
-        this.alignedGlow = true;
+        this.triggerMatchFlash();
         this.sound.playTopSlotHit();
       }
       const cb = this.onComplete;

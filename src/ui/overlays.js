@@ -1,21 +1,43 @@
 /**
- * Overlays & Particle VFX:
- * - Golden confetti particle burst on big wins (>= 10x total bet or bonus wins)
- * - Animated Win / Result banner ("HAI VINTO +XXX€!")
- * - Top Slot lightning strike banner
- * - Bonus intro announcement banner
+ * Overlays & GPU-friendly Particle VFX:
+ * - Pooled confetti system (max 100 recycled particles, single rAF, auto-cleanup)
+ * - Animated Win / Result banner with smooth rAF count-up & rotating rays on big wins
+ * - Top Slot lightning strike banner + flying multiplier badge
+ * - Epic Crazy Time radial-burst cinematic intro (1.65s, zero blur/jank)
  */
 import { BET_META } from '../game/constants.js';
 import { formatEuro } from './hud.js';
+
+const MAX_PARTICLES = 100;
+const CONFETTI_COLORS = ['#ffd700', '#ff3b7f', '#38bdf8', '#22c55e', '#c084fc', '#ffffff', '#fb923c'];
 
 export class OverlayFX {
   constructor(bannerEl, confettiCanvas) {
     this.bannerEl = bannerEl;
     this.canvas = confettiCanvas;
     this.ctx = confettiCanvas.getContext('2d');
-    this.particles = [];
+
+    // Pre-allocated particle pool (avoids GC spikes on repeated bursts)
+    this.pool = Array.from({ length: MAX_PARTICLES }, () => ({
+      active: false,
+      x: 0,
+      y: 0,
+      vx: 0,
+      vy: 0,
+      size: 8,
+      color: '#ffd700',
+      rot: 0,
+      rotSpeed: 0,
+      life: 0,
+      decay: 0.012,
+      shape: 'rect',
+    }));
+    this.activeCount = 0;
     this.rafId = null;
+    this.countUpRafId = null;
     this.hideTimer = null;
+    this.flyTimer = null;
+    this.ctIntroTimer = null;
 
     this._resize();
     window.addEventListener('resize', () => this._resize());
@@ -26,50 +48,64 @@ export class OverlayFX {
     this.canvas.height = window.innerHeight;
   }
 
-  fireConfetti(amount = 110) {
-    const colors = ['#ffd700', '#ff3b7f', '#38bdf8', '#22c55e', '#c084fc', '#ffffff', '#fb923c'];
+  /**
+   * Fires up to `amount` confetti particles from the pre-allocated pool (capped at MAX_PARTICLES).
+   */
+  fireConfetti(amount = 80, originYFrac = 0.42) {
     const cx = this.canvas.width / 2;
-    const cy = this.canvas.height * 0.42;
+    const cy = this.canvas.height * originYFrac;
+    const want = Math.min(amount, MAX_PARTICLES);
+    let spawned = 0;
 
-    for (let i = 0; i < amount; i++) {
+    for (let i = 0; i < MAX_PARTICLES && spawned < want; i++) {
+      const p = this.pool[i];
+      if (p.active) continue;
       const angle = Math.random() * Math.PI * 2;
-      const speed = 4 + Math.random() * 14;
-      this.particles.push({
-        x: cx + (Math.random() - 0.5) * 140,
-        y: cy + (Math.random() - 0.5) * 60,
-        vx: Math.cos(angle) * speed,
-        vy: Math.sin(angle) * speed - 6,
-        size: 6 + Math.random() * 8,
-        color: colors[i % colors.length],
-        rot: Math.random() * Math.PI * 2,
-        rotSpeed: (Math.random() - 0.5) * 0.25,
-        life: 1,
-        decay: 0.008 + Math.random() * 0.008,
-        shape: i % 3 === 0 ? 'circle' : 'rect',
-      });
+      const speed = 4.2 + Math.random() * 13.5;
+      p.active = true;
+      p.x = cx + (Math.random() - 0.5) * 140;
+      p.y = cy + (Math.random() - 0.5) * 50;
+      p.vx = Math.cos(angle) * speed;
+      p.vy = Math.sin(angle) * speed - 6.2;
+      p.size = 6 + Math.random() * 7;
+      p.color = CONFETTI_COLORS[spawned % CONFETTI_COLORS.length];
+      p.rot = Math.random() * Math.PI * 2;
+      p.rotSpeed = (Math.random() - 0.5) * 0.24;
+      p.life = 1;
+      p.decay = 0.009 + Math.random() * 0.008;
+      p.shape = spawned % 3 === 0 ? 'circle' : 'rect';
+      this.activeCount++;
+      spawned++;
     }
 
-    if (!this.rafId) this._animateParticles();
+    if (!this.rafId) {
+      this._animateParticles();
+    }
   }
 
   _animateParticles() {
     const ctx = this.ctx;
-    ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+    const h = this.canvas.height;
+    ctx.clearRect(0, 0, this.canvas.width, h);
 
-    for (let i = this.particles.length - 1; i >= 0; i--) {
-      const p = this.particles[i];
-      p.vy += 0.28; // gravity
+    let remaining = 0;
+    for (let i = 0; i < MAX_PARTICLES; i++) {
+      const p = this.pool[i];
+      if (!p.active) continue;
+
+      p.vy += 0.28;
       p.vx *= 0.985;
       p.x += p.vx;
       p.y += p.vy;
       p.rot += p.rotSpeed;
       p.life -= p.decay;
 
-      if (p.life <= 0 || p.y > this.canvas.height + 40) {
-        this.particles.splice(i, 1);
+      if (p.life <= 0 || p.y > h + 40) {
+        p.active = false;
         continue;
       }
 
+      remaining++;
       ctx.save();
       ctx.globalAlpha = p.life;
       ctx.translate(p.x, p.y);
@@ -85,19 +121,38 @@ export class OverlayFX {
       ctx.restore();
     }
 
-    if (this.particles.length > 0) {
+    this.activeCount = remaining;
+    if (remaining > 0) {
       this.rafId = requestAnimationFrame(() => this._animateParticles());
     } else {
-      ctx.clearRect(0, 0, this.canvas.width, this.canvas.height);
+      ctx.clearRect(0, 0, this.canvas.width, h);
       this.rafId = null;
     }
+  }
+
+  /**
+   * Lightweight GPU-animated flying multiplier badge from Top Slot down toward the wheel.
+   */
+  flyTopSlotMultiplier(betId, mult) {
+    if (this.flyTimer) clearTimeout(this.flyTimer);
+    document.querySelector('.ts-fly-badge')?.remove();
+    const meta = BET_META[betId];
+    const badge = document.createElement('div');
+    badge.className = 'ts-fly-badge';
+    badge.style.setProperty('--ts-bg', meta.badgeBg);
+    badge.textContent = `×${mult}`;
+    document.getElementById('app')?.appendChild(badge);
+    this.flyTimer = setTimeout(() => {
+      badge.remove();
+      this.flyTimer = null;
+    }, 950);
   }
 
   showTopSlotToast(betId, mult, duration = 2200) {
     const meta = BET_META[betId];
     this._showBanner(
       `
-        <div class="toast-topslot">
+        <div class="toast-topslot ts-pop-flash">
           <div class="toast-bolt">⚡ TOP SLOT ALLINEATO! ⚡</div>
           <div class="toast-ts-detail">
             <span class="ts-pill" style="background:${meta.badgeBg}; color:${meta.isBonus ? '#fff' : meta.textColor}">${meta.label}</span>
@@ -123,16 +178,47 @@ export class OverlayFX {
     );
   }
 
+  /**
+   * Short, high-energy GPU-friendly radial burst intro exclusively for Crazy Time.
+   */
+  playCrazyTimeIntro(topSlotMult = 1, durationMs = 1750) {
+    return new Promise((resolve) => {
+      if (this.ctIntroTimer) clearTimeout(this.ctIntroTimer);
+      document.querySelector('.ct-epic-intro')?.remove();
+
+      const el = document.createElement('div');
+      el.className = 'ct-epic-intro';
+      el.innerHTML = `
+        <div class="ct-intro-rays"></div>
+        <div class="ct-intro-ring"></div>
+        <div class="ct-intro-content">
+          <div class="ct-intro-kicker">✨ BONUS SPECIALE ✨</div>
+          <div class="ct-intro-title">CRAZY TIME!</div>
+          ${topSlotMult > 1 ? `<div class="ct-intro-mult">⚡ TOP SLOT ×${topSlotMult} ATTIVO!</div>` : ''}
+        </div>
+      `;
+      document.getElementById('app')?.appendChild(el);
+      this.fireConfetti(70, 0.5);
+
+      this.ctIntroTimer = setTimeout(() => {
+        el.remove();
+        this.ctIntroTimer = null;
+        resolve();
+      }, durationMs);
+    });
+  }
+
   showWin(winAmount, detailText = '', isBig = false, duration = 2600) {
     if (isBig) {
-      this.fireConfetti(160);
+      this.fireConfetti(95);
     } else if (winAmount > 0) {
-      this.fireConfetti(60);
+      this.fireConfetti(48);
     }
 
     this._showBanner(
       `
         <div class="toast-win ${isBig ? 'big-win' : ''}">
+          ${isBig ? '<div class="win-rays"></div>' : ''}
           <div class="toast-kicker">${isBig ? '🎉 VINCITA SPETTACOLARE!' : 'HAI VINTO!'}</div>
           <div class="toast-amount" data-count-target="${winAmount}">+0€</div>
           ${detailText ? `<div class="toast-detail">${detailText}</div>` : ''}
@@ -140,17 +226,25 @@ export class OverlayFX {
       `,
       duration
     );
+
     const amountEl = this.bannerEl.querySelector('.toast-amount');
     if (amountEl) {
+      if (this.countUpRafId) cancelAnimationFrame(this.countUpRafId);
       const started = performance.now();
+      const target = Number(winAmount) || 0;
+      const countMs = isBig ? 1050 : 750;
       const animate = (now) => {
-        const t = Math.min(1, (now - started) / 850);
+        const t = Math.min(1, (now - started) / countMs);
         const eased = 1 - Math.pow(1 - t, 3);
-        amountEl.textContent = '+' + formatEuro(Number(winAmount) * eased);
-        if (t < 1) requestAnimationFrame(animate);
-        else amountEl.textContent = '+' + formatEuro(winAmount);
+        amountEl.textContent = '+' + formatEuro(target * eased);
+        if (t < 1) {
+          this.countUpRafId = requestAnimationFrame(animate);
+        } else {
+          amountEl.textContent = '+' + formatEuro(target);
+          this.countUpRafId = null;
+        }
       };
-      requestAnimationFrame(animate);
+      this.countUpRafId = requestAnimationFrame(animate);
     }
   }
 
@@ -168,15 +262,34 @@ export class OverlayFX {
 
   _showBanner(html, duration) {
     if (this.hideTimer) clearTimeout(this.hideTimer);
+    if (this.countUpRafId) {
+      cancelAnimationFrame(this.countUpRafId);
+      this.countUpRafId = null;
+    }
     this.bannerEl.innerHTML = html;
     this.bannerEl.classList.add('visible');
     this.hideTimer = setTimeout(() => {
       this.bannerEl.classList.remove('visible');
+      this.hideTimer = null;
     }, duration);
   }
 
   clear() {
     if (this.hideTimer) clearTimeout(this.hideTimer);
+    if (this.countUpRafId) {
+      cancelAnimationFrame(this.countUpRafId);
+      this.countUpRafId = null;
+    }
+    if (this.flyTimer) {
+      clearTimeout(this.flyTimer);
+      this.flyTimer = null;
+    }
+    if (this.ctIntroTimer) {
+      clearTimeout(this.ctIntroTimer);
+      this.ctIntroTimer = null;
+    }
+    document.querySelector('.ts-fly-badge')?.remove();
+    document.querySelector('.ct-epic-intro')?.remove();
     this.bannerEl.classList.remove('visible');
     this.bannerEl.innerHTML = '';
   }

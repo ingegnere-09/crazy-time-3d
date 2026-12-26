@@ -279,6 +279,9 @@ export class Wheel3D {
     this.onSpinComplete = null;
     this.prevRot = 0;
     this.bonusGlowTime = 0;
+    this.winWaveTime = 0;
+    this.frameFlashTime = 0;
+    this.goldMat = null;
 
     this._build();
   }
@@ -291,6 +294,7 @@ export class Wheel3D {
       emissive: 0x261400,
       emissiveIntensity: 0.12,
     });
+    this.goldMat = goldMat;
 
     const chromePegMat = new THREE.MeshStandardMaterial({
       color: 0xfff6d6,
@@ -413,14 +417,14 @@ export class Wheel3D {
     rightLeg.rotation.z = 0.35;
     this.group.add(rightLeg);
 
-    // Sturdy Top Flapper Mount at 12 o'clock
+    // Sturdy Top Flapper Mount at 12 o'clock (raised for realistic peg-tip contact)
     const mount = new THREE.Mesh(new THREE.BoxGeometry(0.58, 0.44, 0.46), goldMat);
-    mount.position.set(0, WHEEL_RADIUS + 0.28, 0.34);
+    mount.position.set(0, WHEEL_RADIUS + 0.48, 0.34);
     this.group.add(mount);
 
     // Hinged Red/Gold Flapper Blade with crisp tapered silhouette
     this.flapperPivot = new THREE.Group();
-    this.flapperPivot.position.set(0, WHEEL_RADIUS + 0.16, 0.43);
+    this.flapperPivot.position.set(0, WHEEL_RADIUS + 0.36, 0.43);
     this.group.add(this.flapperPivot);
 
     const bladeShape = new THREE.Shape();
@@ -499,7 +503,16 @@ export class Wheel3D {
   }
 
   triggerBonusGlow() {
-    this.bonusGlowTime = 3.0;
+    this.bonusGlowTime = 3.2;
+  }
+
+  triggerWinWave() {
+    this.winWaveTime = 2.8;
+    this.frameFlashTime = 0.85;
+  }
+
+  triggerFrameFlash() {
+    this.frameFlashTime = 0.85;
   }
 
   /**
@@ -579,21 +592,37 @@ export class Wheel3D {
 
   update(dt, elapsed) {
     const isParty = this.bonusGlowTime > 0;
+    const isWin = this.winWaveTime > 0;
     if (this.bonusGlowTime > 0) this.bonusGlowTime = Math.max(0, this.bonusGlowTime - dt);
+    if (this.winWaveTime > 0) this.winWaveTime = Math.max(0, this.winWaveTime - dt);
 
-    const chaseSpeed = this.isSpinning ? 14 : isParty ? 22 : 3.8;
+    if (this.frameFlashTime > 0 && this.goldMat) {
+      this.frameFlashTime = Math.max(0, this.frameFlashTime - dt);
+      const p = this.frameFlashTime / 0.85;
+      this.goldMat.emissive.setHex(0xffc933);
+      this.goldMat.emissiveIntensity = 0.12 + Math.sin(p * Math.PI) * 1.15;
+    } else if (this.goldMat) {
+      this.goldMat.emissive.setHex(0x261400);
+      this.goldMat.emissiveIntensity = 0.12;
+    }
+
+    const chaseSpeed = isParty ? 22 : isWin ? 10.5 : this.isSpinning ? 16 : 3.4;
     const phase = elapsed * chaseSpeed;
 
     for (let i = 0; i < this.ledMeshes.length; i++) {
       const bulb = this.ledMeshes[i];
       const wave = Math.sin(phase - i * 0.55);
-      const bright = wave > 0.35;
+      const bright = wave > 0.25;
       if (isParty) {
         bulb.material.emissive.setHex(i % 2 === 0 ? 0xffd700 : 0xff1e70);
-        bulb.material.emissiveIntensity = bright ? 1.8 : 0.35;
+        bulb.material.emissiveIntensity = bright ? 2.1 : 0.35;
+      } else if (isWin) {
+        // Pulsing golden wave on wins
+        bulb.material.emissive.setHex(0xffd24d);
+        bulb.material.emissiveIntensity = 0.35 + ((wave + 1) * 0.5) * 1.65;
       } else {
         bulb.material.emissive.setHex(i % 2 === 0 ? 0xffd24d : 0xff5a96);
-        bulb.material.emissiveIntensity = bright ? 1.15 : 0.2;
+        bulb.material.emissiveIntensity = bright ? (this.isSpinning ? 1.55 : 1.1) : 0.18;
       }
     }
 

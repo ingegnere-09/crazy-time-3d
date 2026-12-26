@@ -444,11 +444,15 @@ export class HostAvatar {
   }
 
   startBonusWalk(target, duration = 1.75) {
-    this.walkStart = this.group.position.clone();
-    this.walkTarget = target.clone();
-    const dx = target.x - this.group.position.x;
-    const dz = target.z - this.group.position.z;
-    this.group.rotation.y = Math.atan2(dx, dz);
+    this.walkWaypoints = [this.group.position.clone(), target.clone()];
+    this.walkElapsed = 0;
+    this.walkDuration = duration;
+    this.animMode = 'walk';
+    this.animTimer = 0;
+  }
+
+  startBonusPath(waypoints, duration = 2.1) {
+    this.walkWaypoints = [this.group.position.clone(), ...waypoints.map((p) => p.clone())];
     this.walkElapsed = 0;
     this.walkDuration = duration;
     this.animMode = 'walk';
@@ -469,22 +473,22 @@ export class HostAvatar {
       }
     }
 
-    let targetHipY = 0.24 + 1.24 + Math.sin(elapsed * 2.1) * 0.02;
-    let targetHipX = Math.sin(elapsed * 0.9) * 0.04;
-    let targetSpineY = 0;
-    let targetSpineX = Math.sin(elapsed * 2.1) * 0.02;
-    let targetSpineZ = Math.sin(elapsed * 0.9) * -0.025;
+    let targetHipY = 0.24 + 1.24 + Math.sin(elapsed * 2.4) * 0.042;
+    let targetHipX = Math.sin(elapsed * 1.15) * 0.085;
+    let targetSpineY = Math.sin(elapsed * 0.95) * 0.09;
+    let targetSpineX = Math.sin(elapsed * 2.4) * 0.038;
+    let targetSpineZ = Math.sin(elapsed * 1.15) * -0.055;
 
-    let targetHeadY = Math.sin(elapsed * 0.8) * 0.14;
-    let targetHeadX = Math.sin(elapsed * 1.4) * 0.03;
-    let targetHeadZ = 0;
+    let targetHeadY = Math.sin(elapsed * 0.9) * 0.24;
+    let targetHeadX = Math.sin(elapsed * 1.55) * 0.06;
+    let targetHeadZ = Math.sin(elapsed * 1.15) * 0.045;
 
-    let lShZ = -0.14, lShX = 0.08 + Math.sin(elapsed * 1.6) * 0.04;
-    let lElX = -0.22, lElZ = 0.0;
-    let lWrZ = 0.0;
+    let lShZ = -0.18 + Math.sin(elapsed * 1.7) * 0.06, lShX = 0.08 + Math.sin(elapsed * 1.8) * 0.08;
+    let lElX = -0.28 + Math.cos(elapsed * 1.6) * 0.08, lElZ = 0.0;
+    let lWrZ = Math.sin(elapsed * 1.8) * 0.08;
 
-    let rShZ = 0.18, rShX = -0.28 + Math.sin(elapsed * 1.7) * 0.03;
-    let rElX = -1.05, rElZ = -0.12;
+    let rShZ = 0.22 + Math.cos(elapsed * 1.6) * 0.05, rShX = -0.32 + Math.sin(elapsed * 1.9) * 0.07;
+    let rElX = -1.08 + Math.sin(elapsed * 1.5) * 0.08, rElZ = -0.12;
     let rWrZ = 0.0;
 
     let blendSpeed = 7.5;
@@ -494,15 +498,32 @@ export class HostAvatar {
       this.walkElapsed += dt;
       const t = Math.min(1, this.walkElapsed / this.walkDuration);
       const smooth = t * t * (3 - 2 * t);
-      this.group.position.lerpVectors(this.walkStart, this.walkTarget, smooth);
+
+      const pts = this.walkWaypoints || [];
+      if (pts.length >= 2) {
+        const segCount = pts.length - 1;
+        const scaled = smooth * segCount;
+        const idx = Math.min(segCount - 1, Math.floor(scaled));
+        const localT = scaled - idx;
+        const a = pts[idx];
+        const b = pts[idx + 1];
+        this.group.position.lerpVectors(a, b, localT);
+        const dx = b.x - a.x;
+        const dz = b.z - a.z;
+        if (Math.hypot(dx, dz) > 0.01) {
+          const targetYaw = Math.atan2(dx, dz);
+          this.group.rotation.y = damp(this.group.rotation.y, targetYaw, 10, dt);
+        }
+      }
+
       const stride = Math.sin(elapsed * 11);
-      targetHipY = 0.24 + 1.24 + Math.abs(stride) * 0.035;
-      targetSpineZ = stride * 0.025;
-      lShZ = -0.16 - stride * 0.38;
-      rShZ = 0.18 + stride * 0.38;
-      lElX = -0.35 - stride * 0.18;
-      rElX = -0.35 + stride * 0.18;
-      targetHeadY = -0.08;
+      targetHipY = 0.24 + 1.24 + Math.abs(stride) * 0.045;
+      targetSpineZ = stride * 0.03;
+      lShZ = -0.18 - stride * 0.42;
+      rShZ = 0.2 + stride * 0.42;
+      lElX = -0.36 - stride * 0.2;
+      rElX = -0.36 + stride * 0.2;
+      targetHeadY = -0.06;
       if (t >= 1) {
         this.group.rotation.y = this.defaultRotationY ?? -Math.PI / 6;
         if (this.pendingPostWalkAnimation) {
@@ -521,96 +542,111 @@ export class HostAvatar {
       if (this.spinElapsed >= 2.2) this.animMode = 'idle';
 
       if (p < 0.22) {
-        // Reach above/over the wheel.
+        // Bold wind-up: reach high over the wheel rim with torso twist.
         const k = p / 0.22;
         const s = k * k * (3 - 2 * k);
-        targetSpineY = -0.10 * s;
-        targetHeadY = -0.30 * s;
-        lShZ = -0.14 - 1.35 * s;
-        lShX = -0.85 * s;
-        lElX = -0.85 + 0.25 * s;
+        targetSpineY = 0.16 * s;
+        targetSpineX = -0.1 * s;
+        targetSpineZ = 0.06 * s;
+        targetHeadY = -0.36 * s;
+        targetHeadX = -0.14 * s;
+        lShZ = -0.18 - 1.55 * s;
+        lShX = -1.05 * s;
+        lElX = -0.95 + 0.22 * s;
+        rShZ = 0.26 + 0.14 * s;
       } else if (p < 0.42) {
-        // Grip and pull the wheel back (1/24 turn), keeping the hand raised.
+        // Grip and pull the wheel back (1/24 turn), keeping the arm taut.
         const k = (p - 0.22) / 0.20;
         const s = k * k * (3 - 2 * k);
-        targetSpineY = -0.10 - 0.18 * s;
-        targetHeadY = -0.30 - 0.18 * s;
-        lShZ = -1.49 - 0.18 * s;
-        lShX = -0.85 + 0.15 * s;
-        lElX = -0.60 - 0.18 * s;
+        targetSpineY = 0.16 - 0.52 * s;
+        targetSpineX = -0.1 + 0.18 * s;
+        targetHeadY = -0.36 - 0.22 * s;
+        lShZ = -1.73 - 0.26 * s;
+        lShX = -1.05 + 0.2 * s;
+        lElX = -0.73 - 0.18 * s;
+        lWrZ = -0.2 * s;
       } else if (p < 0.62) {
-        // Release and lower the hand as the clockwise launch begins.
+        // Powerful clockwise downward launch sweep with shoulder follow-through.
         const k = (p - 0.42) / 0.20;
-        const s = k * k * (3 - 2 * k);
-        targetSpineY = -0.28 + 0.18 * s;
-        targetHeadY = -0.48 + 0.23 * s;
-        lShZ = -1.67 + 1.10 * s;
-        lShX = -0.70 + 0.78 * s;
-        lElX = -0.78 + 0.56 * s;
-        lWrZ = 0.10 * s;
+        const s = 1 - Math.pow(1 - k, 2.4);
+        targetSpineY = -0.36 + 0.22 * s;
+        targetSpineX = 0.08 + 0.14 * Math.sin(k * Math.PI);
+        targetHeadY = -0.58 + 0.24 * s;
+        targetHeadX = -0.12 * s;
+        lShZ = -1.99 + 1.48 * s;
+        lShX = -0.85 + 1.05 * s;
+        lElX = -0.91 + 0.72 * s;
+        lWrZ = 0.24 * s;
       } else {
-        // Bring the hand smoothly back to its starting/rest position.
+        // Smooth recovery back toward attentive watch pose.
         const k = (p - 0.62) / 0.38;
         const s = k * k * (3 - 2 * k);
-        targetSpineY = -0.10 * (1 - s);
-        targetHeadY = -0.25 * (1 - s);
-        lShZ = -0.57 + 0.43 * s;
-        lShX = 0.08 * s;
-        lElX = -0.22;
-        lWrZ = 0.10 * (1 - s);
+        targetSpineY = -0.14 * (1 - s);
+        targetSpineX = 0.08 * (1 - s);
+        targetHeadY = -0.34 * (1 - s);
+        lShZ = -0.51 + 0.33 * s;
+        lShX = 0.2 * (1 - s) + 0.08 * s;
+        lElX = -0.19 - 0.09 * s;
+        lWrZ = 0.24 * (1 - s);
       }
     } else if (this.animMode === 'watching') {
-      blendSpeed = 5.5;
-      targetSpineY = -0.16;
-      targetSpineX = 0.03;
-      targetHeadY = -0.38 + Math.sin(elapsed * 2.2) * 0.04;
-      targetHeadX = -0.26;
-      lShZ = -0.22;
-      lShX = -0.14;
-      lElX = -0.45;
-      rShZ = 0.24;
-      rShX = -0.34;
-      rElX = -1.1;
+      blendSpeed = 6.0;
+      targetSpineY = -0.22;
+      targetSpineX = 0.06;
+      targetHeadY = -0.42 + Math.sin(elapsed * 2.5) * 0.05;
+      targetHeadX = -0.30;
+      lShZ = -0.28;
+      lShX = -0.18;
+      lElX = -0.52;
+      rShZ = 0.28;
+      rShX = -0.38;
+      rElX = -1.16;
     } else if (this.animMode === 'suspense') {
-      blendSpeed = 8.0;
-      const tension = Math.sin(elapsed * 10) * 0.025;
-      targetHipY = 0.24 + 1.24 + Math.abs(Math.sin(elapsed * 4.5)) * 0.025;
-      targetSpineY = -0.24;
-      targetSpineX = 0.14 + tension;
-      targetHeadY = -0.42;
-      targetHeadX = -0.34;
-      lShZ = -0.68 + tension * 2;
-      lShX = -0.48;
-      lElX = -0.95;
-      rShZ = 0.34;
-      rShX = -0.52;
-      rElX = -1.25;
+      blendSpeed = 9.0;
+      const tension = Math.sin(elapsed * 12) * 0.04;
+      targetHipY = 0.24 + 1.24 + Math.abs(Math.sin(elapsed * 5.2)) * 0.045;
+      targetSpineY = -0.32;
+      targetSpineX = 0.24 + tension;
+      targetSpineZ = -0.06;
+      targetHeadY = -0.46;
+      targetHeadX = -0.38;
+      lShZ = -0.92 + tension * 2.5;
+      lShX = -0.62;
+      lElX = -1.08;
+      rShZ = 0.42;
+      rShX = -0.62;
+      rElX = -1.32;
     } else if (this.animMode === 'excite') {
-      blendSpeed = 10.5;
-      targetHipY = 0.24 + 1.24 + Math.abs(Math.sin(elapsed * 7.5)) * 0.07;
-      targetSpineY = -0.12 + Math.sin(elapsed * 6) * 0.08;
-      targetHeadX = -0.22;
-      targetHeadY = -0.22;
-      lShZ = -1.85 + Math.sin(elapsed * 11) * 0.22;
-      lShX = -0.25;
-      lElX = -0.35;
-      rShZ = 0.72 + Math.cos(elapsed * 11) * 0.16;
-      rShX = -0.65;
-      rElX = -0.95;
+      // Normal win / Top Slot align: punchy raised fist pump + upbeat bounce!
+      blendSpeed = 12.0;
+      const pump = Math.sin(elapsed * 12.5);
+      targetHipY = 0.24 + 1.24 + Math.abs(Math.sin(elapsed * 8.4)) * 0.11;
+      targetSpineY = -0.1 + Math.sin(elapsed * 6.5) * 0.12;
+      targetSpineZ = Math.sin(elapsed * 6.5) * 0.05;
+      targetHeadX = -0.20 + Math.abs(pump) * 0.06;
+      targetHeadY = Math.sin(elapsed * 4.5) * 0.18;
+      lShZ = -2.05 + pump * 0.26;
+      lShX = -0.35 + pump * 0.18;
+      lElX = -0.95 + Math.cos(elapsed * 12.5) * 0.28;
+      rShZ = 0.85 - pump * 0.18;
+      rShX = -0.68;
+      rElX = -1.0;
     } else if (this.animMode === 'celebrate') {
-      blendSpeed = 11.0;
-      const hop = Math.abs(Math.sin(elapsed * 8.2));
-      targetHipY = 0.24 + 1.24 + hop * 0.14;
-      targetSpineY = Math.sin(elapsed * 4.2) * 0.16;
-      targetSpineZ = Math.sin(elapsed * 6.5) * 0.07;
-      targetHeadY = Math.sin(elapsed * 5.0) * 0.18;
-      targetHeadX = -0.08;
-      lShZ = -2.42 + Math.sin(elapsed * 10) * 0.22;
-      lShX = -0.15;
-      lElX = -0.32 + Math.cos(elapsed * 10) * 0.18;
-      rShZ = 2.38 + Math.cos(elapsed * 10) * 0.22;
-      rShX = -0.12;
-      rElX = -0.35 + Math.sin(elapsed * 10) * 0.16;
+      // Big win / Bonus: energetic DOUBLE JUMP + wide-open victorious arms!
+      blendSpeed = 13.0;
+      const phase = (elapsed * 3.1) % 1;
+      const jump = phase < 0.72 ? Math.sin((phase / 0.72) * Math.PI) : 0;
+      targetHipY = 0.24 + 1.24 + jump * 0.28;
+      targetSpineY = Math.sin(elapsed * 5.2) * 0.22;
+      targetSpineZ = Math.sin(elapsed * 7.5) * 0.1;
+      targetHeadY = Math.sin(elapsed * 6.0) * 0.22;
+      targetHeadX = -0.14;
+      lShZ = -2.62 + Math.sin(elapsed * 11.5) * 0.26;
+      lShX = -0.18;
+      lElX = -0.24 + Math.cos(elapsed * 11.5) * 0.2;
+      rShZ = 2.58 + Math.cos(elapsed * 11.5) * 0.26;
+      rShX = -0.14;
+      rElX = -0.26 + Math.sin(elapsed * 11.5) * 0.18;
     }
 
     this.hipsGroup.position.y = damp(this.hipsGroup.position.y, targetHipY, blendSpeed, dt);

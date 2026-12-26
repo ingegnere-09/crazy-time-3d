@@ -1,8 +1,13 @@
 /**
- * Crazy Time Giant 64-Segment Wheel Bonus:
- * Psychedelic 64-segment wheel rendered on high-DPI canvas,
- * 3 selectable flappers (Verde, Blu, Giallo), DOUBLE/TRIPLE upgrades + re-spins!
- * Mathematical guarantee: result matches EXACTLY the segment under the chosen flapper.
+ * Crazy Time Giant 64-Segment Wheel Bonus (Epic Show Edition):
+ * - Psychedelic 64-segment wheel on fixed-size GPU-friendly canvas
+ * - 3 spring-damper physical flappers (Verde, Blu, Giallo); selected pulses brightly,
+ *   unselected dim smoothly
+ * - Smooth GPU transform zoom-in toward the 3 flappers on final deceleration pegs
+ * - DOUBLE / TRIPLE shockwave ring, background flash, giant upgrade badge & pop/flip
+ *   number animation before re-spinning
+ * - Finale rotating rays, count-up on multiplier + euro win, pooled confetti burst
+ * - Full timer/rAF cleanup on finish or skip (AUTO-safe!)
  */
 import {
   CRAZY_TIME_WHEEL_BASE,
@@ -10,16 +15,36 @@ import {
   CT_FLAPPERS,
   MAX_CRAZY_TIME_MULT,
 } from '../game/constants.js';
+import { formatEuro } from '../ui/hud.js';
 
 const NUM_SEGMENTS = 64;
 const SEG_ANGLE = (Math.PI * 2) / NUM_SEGMENTS;
 
 export class CrazyTimeWheelBonus {
-  constructor(soundEngine, overlayRoot) {
+  constructor(soundEngine, overlayRoot, fx = null) {
     this.sound = soundEngine;
     this.root = overlayRoot;
+    this.fx = fx;
     this.rafId = null;
-    this.timer = null;
+    this.timers = [];
+  }
+
+  _schedule(fn, ms) {
+    const id = setTimeout(() => {
+      this.timers = this.timers.filter((t) => t !== id);
+      fn();
+    }, ms);
+    this.timers.push(id);
+    return id;
+  }
+
+  _clearAll() {
+    if (this.rafId) {
+      cancelAnimationFrame(this.rafId);
+      this.rafId = null;
+    }
+    for (const id of this.timers) clearTimeout(id);
+    this.timers = [];
   }
 
   start({ topSlotMult = 1, spectator = false, betAmount = 0 }) {
@@ -28,27 +53,32 @@ export class CrazyTimeWheelBonus {
       const done = (mult) => {
         if (finished) return;
         finished = true;
-        if (this.rafId) cancelAnimationFrame(this.rafId);
-        if (this.timer) clearTimeout(this.timer);
+        this._clearAll();
         this.root.innerHTML = '';
         this.root.classList.remove('active');
         resolve(mult);
       };
 
-      // Clone and apply Top Slot multiplier to all numeric segments
       let segments = CRAZY_TIME_WHEEL_BASE.map((v) =>
         typeof v === 'number' ? Math.min(MAX_CRAZY_TIME_MULT, v * topSlotMult) : v
       );
 
-      let selectedFlapperIdx = 1; // default Blue (center)
+      let selectedFlapperIdx = 1; // Blue (center)
       let isSpinning = false;
-      let wheelAngle = 0; // radians clockwise rotation applied to wheel canvas drawing
+      let wheelAngle = 0;
       let doubleChain = 0;
-      let flapperKicks = [0, 0, 0];
+      let rimPulse = 0; // glows on final peg clicks
+      let labelPopTimer = 0; // animates pop/flip scale on segment values after DOUBLE/TRIPLE
+
+      // True spring-damper physics state for each of the 3 flappers
+      const flapperAngles = [0, 0, 0];
+      const flapperVels = [0, 0, 0];
 
       this.root.classList.add('active');
       this.root.innerHTML = `
-        <div class="bonus-stage bonus-crazytime">
+        <div class="bonus-stage bonus-crazytime" id="ct-stage">
+          <div class="ct-stage-flash" id="ct-flash"></div>
+
           <div class="bonus-header">
             <div class="bonus-badge ct-badge">CRAZY TIME</div>
             ${topSlotMult > 1 ? `<div class="bonus-topslot-pill">TOP SLOT ×${topSlotMult}</div>` : ''}
@@ -59,15 +89,25 @@ export class CrazyTimeWheelBonus {
           <div class="ct-flapper-picker" id="ct-picker">
             ${CT_FLAPPERS.map(
               (f, idx) => `
-                <button class="ct-flapper-btn ${idx === selectedFlapperIdx ? 'selected' : ''}" data-idx="${idx}" style="--fcolor:${f.color}; --fdark:${f.dark}" ${spectator ? 'disabled' : ''}>
+                <button class="ct-flapper-btn ${idx === selectedFlapperIdx ? 'selected' : 'dimmed'}" data-idx="${idx}" style="--fcolor:${f.color}; --fdark:${f.dark}" ${spectator ? 'disabled' : ''}>
                   <span class="ct-flap-dot"></span> ${f.name.toUpperCase()}
                 </button>
               `
             ).join('')}
           </div>
 
-          <div class="ct-wheel-wrap">
-            <canvas id="ct-canvas" width="660" height="660"></canvas>
+          <div class="ct-wheel-viewport">
+            <div class="ct-wheel-wrap" id="ct-wheel-wrap">
+              <canvas id="ct-canvas" width="660" height="660"></canvas>
+              <div class="ct-shockwave" id="ct-shockwave"></div>
+            </div>
+            <div class="ct-upgrade-banner" id="ct-upgrade-banner"></div>
+            <div class="ct-finale-card" id="ct-finale-card">
+              <div class="ct-finale-rays"></div>
+              <div class="ct-finale-kicker">MOLTIPLICATORE FINALE</div>
+              <div class="ct-finale-mult" id="ct-finale-mult">0x</div>
+              ${!spectator ? `<div class="ct-finale-win" id="ct-finale-win">+0€</div>` : ''}
+            </div>
           </div>
 
           <div class="bonus-status" id="ct-status">
@@ -82,6 +122,14 @@ export class CrazyTimeWheelBonus {
         </div>
       `;
 
+      const stageEl = this.root.querySelector('#ct-stage');
+      const flashEl = this.root.querySelector('#ct-flash');
+      const wheelWrapEl = this.root.querySelector('#ct-wheel-wrap');
+      const shockwaveEl = this.root.querySelector('#ct-shockwave');
+      const upgradeBannerEl = this.root.querySelector('#ct-upgrade-banner');
+      const finaleCardEl = this.root.querySelector('#ct-finale-card');
+      const finaleMultEl = this.root.querySelector('#ct-finale-mult');
+      const finaleWinEl = this.root.querySelector('#ct-finale-win');
       const canvas = this.root.querySelector('#ct-canvas');
       const ctx = canvas.getContext('2d');
       const statusEl = this.root.querySelector('#ct-status');
@@ -96,12 +144,19 @@ export class CrazyTimeWheelBonus {
         });
       }
 
+      const updateFlapperButtons = () => {
+        flapperBtns.forEach((b, bi) => {
+          b.classList.toggle('selected', bi === selectedFlapperIdx);
+          b.classList.toggle('dimmed', bi !== selectedFlapperIdx);
+        });
+      };
+
       flapperBtns.forEach((btn) => {
         btn.addEventListener('click', () => {
           if (isSpinning || spectator) return;
           this.sound.playClick();
           selectedFlapperIdx = Number(btn.dataset.idx);
-          flapperBtns.forEach((b, bi) => b.classList.toggle('selected', bi === selectedFlapperIdx));
+          updateFlapperButtons();
         });
       });
 
@@ -109,25 +164,55 @@ export class CrazyTimeWheelBonus {
       const cy = canvas.height / 2 + 18;
       const R = 290;
 
-      // Helper: which segment index is currently under a flapper at clockwise offsetDeg from 12 o'clock?
       const getSegmentUnderFlapper = (angleRad, offsetDeg) => {
         const offsetRad = (offsetDeg * Math.PI) / 180;
         const twoPi = Math.PI * 2;
-        // Wheel rotates clockwise by angleRad; so canvas angle at flapper is (offsetRad - angleRad) relative to -PI/2
         const rel = (((offsetRad - angleRad) % twoPi) + twoPi) % twoPi;
         return Math.floor(rel / SEG_ANGLE) % NUM_SEGMENTS;
       };
 
-      const drawWheel = (elapsed = 0) => {
+      const stepFlappers = (dt) => {
+        const k = 220;
+        const damp = 12;
+        for (let i = 0; i < 3; i++) {
+          const acc = -k * flapperAngles[i] - damp * flapperVels[i];
+          flapperVels[i] += acc * dt;
+          flapperAngles[i] += flapperVels[i] * dt;
+          if (flapperAngles[i] > 0.72) {
+            flapperAngles[i] = 0.72;
+            flapperVels[i] = 0;
+          } else if (flapperAngles[i] < -0.24) {
+            flapperAngles[i] = -0.24;
+            flapperVels[i] = Math.abs(flapperVels[i]) * 0.25;
+          }
+          if (!isSpinning && Math.abs(flapperAngles[i]) < 0.002 && Math.abs(flapperVels[i]) < 0.01) {
+            flapperAngles[i] = 0;
+            flapperVels[i] = 0;
+          }
+        }
+      };
+
+      const drawWheel = (elapsed = 0, dt = 0.016) => {
+        stepFlappers(dt);
+        if (rimPulse > 0) rimPulse = Math.max(0, rimPulse - dt * 4.5);
+        if (labelPopTimer > 0) labelPopTimer = Math.max(0, labelPopTimer - dt);
+
+        const labelScale = labelPopTimer > 0
+          ? 1 + Math.sin((labelPopTimer / 0.65) * Math.PI) * 0.55
+          : 1;
+        const flipScaleY = labelPopTimer > 0
+          ? Math.abs(Math.cos((labelPopTimer / 0.65) * Math.PI * 2)) * 0.8 + 0.2
+          : 1;
+
         ctx.clearRect(0, 0, canvas.width, canvas.height);
 
-        // Glowing carnival outer aura
-        const aura = ctx.createRadialGradient(cx, cy, R * 0.88, cx, cy, R + 32);
-        aura.addColorStop(0, 'rgba(255, 215, 0, 0.5)');
+        // Glowing carnival outer aura (brightens on final peg clicks)
+        const aura = ctx.createRadialGradient(cx, cy, R * 0.88, cx, cy, R + 34);
+        aura.addColorStop(0, `rgba(255, 215, 0, ${0.42 + rimPulse * 0.42})`);
         aura.addColorStop(1, 'rgba(255, 0, 128, 0)');
         ctx.fillStyle = aura;
         ctx.beginPath();
-        ctx.arc(cx, cy, R + 32, 0, Math.PI * 2);
+        ctx.arc(cx, cy, R + 34, 0, Math.PI * 2);
         ctx.fill();
 
         // Draw spinning 64 segments
@@ -151,7 +236,6 @@ export class CrazyTimeWheelBonus {
           } else if (val === 'TRIPLE') {
             ctx.fillStyle = '#dc2626';
           } else {
-            // Color scale based on base value
             const base = CRAZY_TIME_WHEEL_BASE[i];
             ctx.fillStyle = CT_SEGMENT_COLORS[base] || '#7c3aed';
           }
@@ -161,9 +245,13 @@ export class CrazyTimeWheelBonus {
           ctx.lineWidth = 1.6;
           ctx.stroke();
 
-          // Radial label
+          // Radial label with animated pop/flip on DOUBLE/TRIPLE upgrade
           ctx.save();
           ctx.rotate(aMid);
+          ctx.translate(R - 16, 0);
+          if (typeof val === 'number' && labelPopTimer > 0) {
+            ctx.scale(labelScale, flipScaleY * labelScale);
+          }
           ctx.textAlign = 'right';
           ctx.textBaseline = 'middle';
           const text = typeof val === 'number' ? `${val}x` : val;
@@ -174,14 +262,14 @@ export class CrazyTimeWheelBonus {
                 ? '900 12px "Montserrat", sans-serif'
                 : '900 15px "Montserrat", sans-serif';
           ctx.fillStyle = val === 'DOUBLE' ? '#a5f3fc' : val === 'TRIPLE' ? '#fef08a' : '#ffffff';
-          ctx.strokeStyle = 'rgba(0,0,0,0.65)';
+          ctx.strokeStyle = 'rgba(0,0,0,0.72)';
           ctx.lineWidth = 3;
-          ctx.strokeText(text, R - 16, 0);
-          ctx.fillText(text, R - 16, 0);
+          ctx.strokeText(text, 0, 0);
+          ctx.fillText(text, 0, 0);
           ctx.restore();
         }
 
-        // Pegs around rim
+        // Rim pegs
         for (let i = 0; i < NUM_SEGMENTS; i++) {
           const a = -Math.PI / 2 + i * SEG_ANGLE;
           const px = Math.cos(a) * (R - 2);
@@ -197,17 +285,18 @@ export class CrazyTimeWheelBonus {
         // Outer golden rim & chasing bulbs
         ctx.beginPath();
         ctx.arc(cx, cy, R + 5, 0, Math.PI * 2);
-        ctx.strokeStyle = '#ffd700';
-        ctx.lineWidth = 12;
+        ctx.strokeStyle = rimPulse > 0.25 ? '#fff6b0' : '#ffd700';
+        ctx.lineWidth = 12 + rimPulse * 3;
         ctx.stroke();
 
+        const bulbSpeed = isSpinning ? 15 : 6;
         for (let i = 0; i < 32; i++) {
           const a = (i / 32) * Math.PI * 2;
           const bx = cx + Math.cos(a) * (R + 6);
           const by = cy + Math.sin(a) * (R + 6);
-          const bright = Math.sin(elapsed * 8 - i * 0.7) > 0.2;
+          const bright = Math.sin(elapsed * bulbSpeed - i * 0.7) > 0.15;
           ctx.beginPath();
-          ctx.arc(bx, by, bright ? 4.5 : 3.2, 0, Math.PI * 2);
+          ctx.arc(bx, by, bright ? 4.8 : 3.2, 0, Math.PI * 2);
           ctx.fillStyle = bright ? '#fff59d' : '#ff4d94';
           ctx.fill();
         }
@@ -232,7 +321,8 @@ export class CrazyTimeWheelBonus {
         ctx.fillStyle = '#ffffff';
         ctx.fillText('TIME', cx, cy + 12);
 
-        // Draw 3 Flappers (Green, Blue, Yellow)
+        // 3 physical spring-animated flappers (selected glows & pulses; others dim)
+        const pulseScale = 1 + Math.sin(elapsed * 9) * 0.08;
         CT_FLAPPERS.forEach((f, idx) => {
           const isChosen = idx === selectedFlapperIdx;
           const rad = (f.offsetDeg * Math.PI) / 180;
@@ -240,18 +330,23 @@ export class CrazyTimeWheelBonus {
           const fy = cy - Math.cos(rad) * (R + 8);
 
           ctx.save();
+          ctx.globalAlpha = isChosen ? 1 : 0.42;
           ctx.translate(fx, fy);
-          ctx.rotate(rad - flapperKicks[idx]);
+          ctx.rotate(rad - flapperAngles[idx]);
+          if (isChosen) ctx.scale(pulseScale, pulseScale);
 
+          // Crisp ring halo behind chosen flapper (no expensive canvas shadowBlur)
           if (isChosen) {
-            ctx.shadowColor = f.color;
-            ctx.shadowBlur = 18;
+            ctx.beginPath();
+            ctx.arc(0, 8, 24, 0, Math.PI * 2);
+            ctx.fillStyle = f.color + '44';
+            ctx.fill();
           }
 
           ctx.beginPath();
           ctx.moveTo(isChosen ? -15 : -11, -12);
           ctx.lineTo(isChosen ? 15 : 11, -12);
-          ctx.lineTo(0, isChosen ? 38 : 28);
+          ctx.lineTo(0, isChosen ? 40 : 28);
           ctx.closePath();
           ctx.fillStyle = f.color;
           ctx.fill();
@@ -260,10 +355,60 @@ export class CrazyTimeWheelBonus {
           ctx.stroke();
 
           ctx.restore();
-
-          // Decay kick
-          flapperKicks[idx] *= 0.82;
         });
+      };
+
+      const triggerUpgradeSpectacle = (label, factor) => {
+        // Shockwave ring
+        shockwaveEl.classList.remove('active');
+        void shockwaveEl.offsetWidth;
+        shockwaveEl.classList.add('active');
+
+        // Background color flash
+        flashEl.classList.remove('flash-active');
+        void flashEl.offsetWidth;
+        flashEl.classList.add('flash-active');
+
+        // Giant central badge
+        upgradeBannerEl.innerHTML = `
+          <div class="ct-upg-kicker">${label}!</div>
+          <div class="ct-upg-sub">TUTTI I VALORI ×${factor}!</div>
+        `;
+        upgradeBannerEl.classList.remove('show');
+        void upgradeBannerEl.offsetWidth;
+        upgradeBannerEl.classList.add('show');
+
+        stageEl.classList.remove('shake');
+        void stageEl.offsetWidth;
+        stageEl.classList.add('shake');
+
+        if (this.fx) this.fx.fireConfetti(60, 0.48);
+      };
+
+      const showFinaleCard = (finalMult) => {
+        const totalWin = betAmount * (1 + finalMult);
+        finaleCardEl.classList.add('show');
+        if (this.fx) this.fx.fireConfetti(95, 0.44);
+
+        const started = performance.now();
+        const dur = 950;
+        const countStep = (now) => {
+          if (finished) return;
+          const t = Math.min(1, (now - started) / dur);
+          const eased = 1 - Math.pow(1 - t, 3);
+          const curMult = Math.max(1, Math.round(finalMult * eased));
+          finaleMultEl.textContent = `${curMult}x`;
+          if (finaleWinEl) {
+            finaleWinEl.textContent = `+${formatEuro(totalWin * eased)}`;
+          }
+          if (t < 1) {
+            this.rafId = requestAnimationFrame(countStep);
+          } else {
+            finaleMultEl.textContent = `${finalMult}x`;
+            if (finaleWinEl) finaleWinEl.textContent = `+${formatEuro(totalWin)}`;
+          }
+        };
+        this.rafId = requestAnimationFrame(countStep);
       };
 
       const startSpin = () => {
@@ -271,34 +416,51 @@ export class CrazyTimeWheelBonus {
         isSpinning = true;
         spinBtn.disabled = true;
         flapperBtns.forEach((b) => (b.disabled = true));
+        upgradeBannerEl.classList.remove('show');
         this.sound.playSpinStart();
 
         const chosenFlapper = CT_FLAPPERS[selectedFlapperIdx];
         statusEl.textContent = `Flapper ${chosenFlapper.name} attivo! In attesa del verdetto...`;
 
-        // Spin clockwise 4-5 revolutions + random landing wedge
         const startAngle = wheelAngle;
-        const targetExtra = (4 + Math.random() * 1.5) * Math.PI * 2;
+        const targetExtra = (4.2 + Math.random() * 1.6) * Math.PI * 2;
         const targetAngle = startAngle + targetExtra;
         const duration = 5600;
         const startTime = performance.now();
+        let lastFrameTime = startTime;
         let lastPeg = Math.floor(startAngle / SEG_ANGLE);
 
         const step = (now) => {
           if (finished) return;
+          const dt = Math.min(0.05, (now - lastFrameTime) / 1000);
+          lastFrameTime = now;
           const t = Math.min(1, (now - startTime) / duration);
-          const eased = 1 - Math.pow(1 - t, 3.6);
+          const eased = 1 - Math.pow(1 - t, 3.8);
           wheelAngle = startAngle + (targetAngle - startAngle) * eased;
+
+          // GPU transform zoom-in toward the 3 flappers during the final deceleration!
+          if (t > 0.62) {
+            const z = (t - 0.62) / 0.38;
+            const ze = z * z * (3 - 2 * z);
+            wheelWrapEl.style.transform = `translateY(${ze * 24}%) scale(${1 + ze * 0.42})`;
+          } else {
+            wheelWrapEl.style.transform = 'translateY(0%) scale(1)';
+          }
 
           const peg = Math.floor(wheelAngle / SEG_ANGLE);
           if (peg !== lastPeg) {
-            const speedNorm = Math.max(0.05, 1 - t);
+            const speedNorm = Math.max(0.06, 1 - t);
             this.sound.playPegTick(speedNorm);
-            flapperKicks = [0.38, 0.38, 0.38];
+            // Physical spring kick on all 3 flappers
+            for (let i = 0; i < 3; i++) {
+              flapperAngles[i] = Math.min(0.68, flapperAngles[i] + 0.34 + speedNorm * 0.2);
+              flapperVels[i] = Math.max(flapperVels[i], 3.8 + speedNorm * 4.5);
+            }
+            if (t > 0.62) rimPulse = 1.0;
             lastPeg = peg;
           }
 
-          drawWheel(now / 1000);
+          drawWheel(now / 1000, dt);
 
           if (t < 1) {
             this.rafId = requestAnimationFrame(step);
@@ -307,27 +469,46 @@ export class CrazyTimeWheelBonus {
             const hitIdx = getSegmentUnderFlapper(wheelAngle, chosenFlapper.offsetDeg);
             const result = segments[hitIdx];
 
+            // Zoom smoothly back out before showing upgrade or finale
+            wheelWrapEl.style.transform = 'translateY(0%) scale(1)';
+
             if (result === 'DOUBLE' || result === 'TRIPLE') {
               const factor = result === 'DOUBLE' ? 2 : 3;
               doubleChain++;
               this.sound.playPowerUp();
               statusEl.innerHTML = `<span class="rescue-flash">🎆 ${result}! Tutti i premi ×${factor}! Nuovo giro!</span>`;
+              triggerUpgradeSpectacle(result, factor);
 
-              this.timer = setTimeout(() => {
+              // Update numbers with animated pop/flip mid-celebration
+              this._schedule(() => {
+                if (finished) return;
                 segments = segments.map((v) =>
                   typeof v === 'number' ? Math.min(MAX_CRAZY_TIME_MULT, v * factor) : v
                 );
-                // Prevent endless chains after 4 upgrades
                 if (doubleChain >= 4) {
                   segments[hitIdx] = MAX_CRAZY_TIME_MULT;
                 }
-                drawWheel(performance.now() / 1000);
+                labelPopTimer = 0.65;
+                let popLast = performance.now();
+                const popAnim = (pn) => {
+                  if (finished || isSpinning || labelPopTimer <= 0) return;
+                  const pdt = Math.min(0.05, (pn - popLast) / 1000);
+                  popLast = pn;
+                  drawWheel(pn / 1000, pdt);
+                  this.rafId = requestAnimationFrame(popAnim);
+                };
+                this.rafId = requestAnimationFrame(popAnim);
+              }, 750);
+
+              this._schedule(() => {
+                if (finished) return;
                 startSpin();
-              }, 1700);
+              }, 1950);
             } else {
               this.sound.playWinFanfare(result >= 50);
               statusEl.innerHTML = `Il flapper <strong>${chosenFlapper.name}</strong> si ferma su <strong class="gold-text">${result}x</strong>!`;
-              this.timer = setTimeout(() => done(result), spectator ? 1400 : 2200);
+              showFinaleCard(result);
+              this._schedule(() => done(result), spectator ? 1700 : 2750);
             }
           }
         };
@@ -338,17 +519,20 @@ export class CrazyTimeWheelBonus {
       spinBtn.addEventListener('click', startSpin);
 
       // Gentle idle bulb animation loop
+      let idleLast = performance.now();
       const idleLoop = (now) => {
         if (finished || isSpinning) return;
-        drawWheel(now / 1000);
+        const dt = Math.min(0.05, (now - idleLast) / 1000);
+        idleLast = now;
+        drawWheel(now / 1000, dt);
         this.rafId = requestAnimationFrame(idleLoop);
       };
       this.rafId = requestAnimationFrame(idleLoop);
 
       if (spectator) {
         selectedFlapperIdx = Math.floor(Math.random() * 3);
-        flapperBtns.forEach((b, bi) => b.classList.toggle('selected', bi === selectedFlapperIdx));
-        this.timer = setTimeout(startSpin, 800);
+        updateFlapperButtons();
+        this._schedule(startSpin, 800);
       }
     });
   }
